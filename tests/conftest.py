@@ -10,6 +10,9 @@ from support import TEST_SERVICE_TOKEN, claude_message
 @pytest.fixture(autouse=True)
 def _service_token(monkeypatch):
     monkeypatch.setattr(get_settings(), "service_token", TEST_SERVICE_TOKEN)
+    # Per-caller token off unless a test sets it, whatever a local .env holds
+    monkeypatch.setattr(get_settings(), "token_from_backend", "")
+    monkeypatch.setattr(get_settings(), "accept_shared_service_token", True)
 
 
 @pytest.fixture
