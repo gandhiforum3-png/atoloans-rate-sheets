@@ -1,57 +1,49 @@
 """
-Every rate sheet route requires X-Service-Token.
+Every rate sheet route takes a service token (auth plan step 4): a 5-minute access
+token that Hydra issued to the calling service (client credentials) for this
+service's audience ("atoloans-rate-sheets"), carrying the route's scope. Checked
+with atoloans-auth-client: a person's token never passes for a service token.
 
-Service-to-service auth: each calling service has its own token
-(TOKEN_FROM_<CALLER>, the same value as that caller's TOKEN_TO_<THIS SERVICE>;
-atoloan/<env>/<caller>-to-<target> in Secrets Manager), so a leaked token opens
-only that caller's routes, and every call is logged with who made it. The old
-shared SERVICE_TOKEN is still accepted, with a warning, until
-ACCEPT_SHARED_SERVICE_TOKEN=false.
-
-Callers here: atoloan-backend (its /ratesheetuploader and /update pass-throughs).
+Caller here: atoloan-backend (client "atoloan-api"), for its /ratesheetuploader
+(ratesheets:parse) and /update (ratesheets:ingest) pass-throughs. /pipeline needs both.
+Without AUTH_ISSUER every route answers 503: nothing can be checked.
 """
-import hmac
 import logging
+from functools import lru_cache
 
-from fastapi import Header, HTTPException, Request
+from atoloans_auth_client import Principal, TokenVerifier
+from atoloans_auth_client.fastapi import Authenticated
+from fastapi import HTTPException, Request
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-SHARED_TOKEN = "shared SERVICE_TOKEN"
+AUDIENCE = "atoloans-rate-sheets"
+BACKEND = "atoloan-api"
 
 
-def _matches(sent: str, expected: str) -> bool:
-    # Fail closed: an unset token must never match an empty header. Compared as
-    # bytes, so a non-ASCII header is a mismatch rather than a TypeError.
-    return bool(expected) and hmac.compare_digest(sent.encode(), expected.encode())
+@lru_cache
+def _verifier_for(issuer: str, audience: str, jwks_url: str) -> TokenVerifier:
+    return TokenVerifier(issuer=issuer, audience=audience, jwks_url=jwks_url or None)
 
 
-def service_caller(x_service_token: str) -> str | None:
-    """Which service sent this X-Service-Token: its name, SHARED_TOKEN for the old
-    shared SERVICE_TOKEN (only while ACCEPT_SHARED_SERVICE_TOKEN is on), or None."""
+def verifier() -> TokenVerifier:
     settings = get_settings()
-    for name, token in settings.inbound_service_tokens.items():
-        if _matches(x_service_token, token):
-            return name
-    if settings.accept_shared_service_token and _matches(x_service_token, settings.service_token):
-        return SHARED_TOKEN
-    return None
+    if not settings.auth_issuer:
+        logger.error("AUTH_ISSUER is not set: service calls can't be checked")
+        raise HTTPException(status_code=503, detail="sign-in check unavailable")
+    return _verifier_for(settings.auth_issuer, AUDIENCE, settings.auth_jwks_url)
 
 
-def log_service_call(caller: str, request: Request) -> None:
-    if caller == SHARED_TOKEN:
-        # The switch-over gate: SERVICE_TOKEN can be deleted once this hasn't fired for 7 days
-        logger.warning("service call with the shared SERVICE_TOKEN: %s %s", request.method, request.url.path)
-    else:
-        logger.info("service call from %s: %s %s", caller, request.method, request.url.path)
+def require_service(*scopes: str, clients: tuple[str, ...] = (BACKEND,)):
+    """Route dependency: a service token from one of `clients` carrying `scopes`
+    (401 / 403 / 503 otherwise). Returns the caller's Principal."""
+    scope_set, client_set = frozenset(scopes), frozenset(clients)
 
+    async def dependency(request: Request) -> Principal:
+        caller = await Authenticated(verifier(), service=True, scopes=scope_set, clients=client_set)(request)
+        logger.info("service call from %s: %s %s", caller.client_id, request.method, request.url.path)
+        return caller
 
-def require_service_token(request: Request, x_service_token: str = Header(default="")) -> str:
-    """Route dependency: 401 unless a known service sent the call; returns its name."""
-    caller = service_caller(x_service_token)
-    if caller is None:
-        raise HTTPException(status_code=401, detail="not authorized")
-    log_service_call(caller, request)
-    return caller
+    return dependency

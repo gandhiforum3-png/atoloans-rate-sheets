@@ -4,15 +4,26 @@ import pytest
 
 from app.core.config import get_settings
 from app.services import parser
-from support import TEST_SERVICE_TOKEN, claude_message
+from support import ISSUER, claude_message, jwks_transport
 
 
 @pytest.fixture(autouse=True)
-def _service_token(monkeypatch):
-    monkeypatch.setattr(get_settings(), "service_token", TEST_SERVICE_TOKEN)
-    # Per-caller token off unless a test sets it, whatever a local .env holds
-    monkeypatch.setattr(get_settings(), "token_from_backend", "")
-    monkeypatch.setattr(get_settings(), "accept_shared_service_token", True)
+def _service_tokens(monkeypatch):
+    """Service tokens checked against the test issuer's keys (support.py)."""
+    from atoloans_auth_client import TokenVerifier
+
+    from app.core import security
+
+    monkeypatch.setattr(get_settings(), "auth_issuer", ISSUER)
+    monkeypatch.setattr(get_settings(), "auth_jwks_url", "")
+    verifiers = {}
+
+    def verifier_for(issuer, audience, jwks_url):
+        if (issuer, audience) not in verifiers:
+            verifiers[(issuer, audience)] = TokenVerifier(issuer=issuer, audience=audience, transport=jwks_transport())
+        return verifiers[(issuer, audience)]
+
+    monkeypatch.setattr(security, "_verifier_for", verifier_for)
 
 
 @pytest.fixture

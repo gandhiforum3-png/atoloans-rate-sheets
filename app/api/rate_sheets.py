@@ -5,7 +5,7 @@ Rate sheet pipeline endpoints.
   POST /rate-sheets/ingest    rate sheet JSON → bank_info / rate_policy_items / loan_program_items
   POST /rate-sheets/pipeline  one PDF → parse → ingest, in a single call
 
-All of them require X-Service-Token.
+Each takes atoloan-backend's service token with the route's scope (app/core/security.py).
 """
 import logging
 import re
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.datastructures import UploadFile as StarletteUpload
 
 from app.core.config import get_settings
-from app.core.security import require_service_token
+from app.core.security import require_service
 from app.db import get_conn, get_engine
 from app.models.rate_sheet import CreditUnionRateSheet
 from app.services.ingestion import ingest_rate_sheet
@@ -26,7 +26,7 @@ from app.services.parser import parse_rate_sheet_pdf
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/rate-sheets", tags=["rate-sheets"], dependencies=[Depends(require_service_token)])
+router = APIRouter(prefix="/rate-sheets", tags=["rate-sheets"])
 
 
 def _name_from_filename(filename: str) -> Optional[str]:
@@ -105,7 +105,7 @@ async def _ingest(conn: AsyncConnection, sheet: dict) -> dict:
         raise HTTPException(status_code=500, detail="database upsert failed") from exc
 
 
-@router.post("/parse")
+@router.post("/parse", dependencies=[Depends(require_service("ratesheets:parse"))])
 async def parse(request: Request) -> dict:
     """Parse every PDF in a multipart upload. Other form fields are echoed back
     under "fields"; non-PDF files are listed with rate_sheet null."""
@@ -128,7 +128,7 @@ async def parse(request: Request) -> dict:
     return {"status": "ok", "fields": fields, "files": files}
 
 
-@router.post("/ingest")
+@router.post("/ingest", dependencies=[Depends(require_service("ratesheets:ingest"))])
 async def ingest(request: Request, conn: AsyncConnection = Depends(get_conn)) -> dict:
     """Upsert a full rate sheet (keyed by credit union name). New lenders are
     stored as approval_status 'pending' until an admin approves them."""
@@ -141,7 +141,7 @@ async def ingest(request: Request, conn: AsyncConnection = Depends(get_conn)) ->
     return {"status": "success", **await _ingest(conn, sheet)}
 
 
-@router.post("/pipeline")
+@router.post("/pipeline", dependencies=[Depends(require_service("ratesheets:parse", "ratesheets:ingest"))])
 async def pipeline(file: UploadFile) -> dict:
     """Parse one PDF and ingest the result in a single call."""
     if not _is_pdf(file):
