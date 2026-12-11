@@ -15,8 +15,9 @@ dealer-hub-backend ──► atoloan-backend /ratesheetuploader ──► POST /
 
 ## Endpoints
 
-Every `/rate-sheets` route requires the shared `X-Service-Token` header (same value as
-atoloan-backend's `SERVICE_TOKEN`). An unset `SERVICE_TOKEN` refuses every request.
+Every `/rate-sheets` route requires `X-Service-Token`: atoloan-backend's own token
+(`TOKEN_FROM_BACKEND`, the backend's `TOKEN_TO_RATE_SHEETS`), or the old shared
+`SERVICE_TOKEN` until `ACCEPT_SHARED_SERVICE_TOKEN=false`. With neither set, every request is refused.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -63,7 +64,7 @@ This service only reads and writes rows; run atoloan-backend's migrations first.
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env        # fill in PG*, ANTHROPIC_API_KEY, SERVICE_TOKEN
+cp .env.example .env        # fill in PG*, ANTHROPIC_API_KEY, TOKEN_FROM_BACKEND (or SERVICE_TOKEN)
 .venv/bin/uvicorn app.main:app --reload --port 8002
 ```
 
@@ -88,6 +89,7 @@ Real lender PDFs are kept out of git (`*.pdf` is ignored).
 | `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` | localhost / 5432 / OS user / — / atoloan | shared atoloan database |
 | `DATABASE_URL` | — | overrides the `PG*` variables |
 | `ANTHROPIC_API_KEY` | — | required for parsing |
-| `SERVICE_TOKEN` | — | required; shared with atoloan-backend and dealer-hub-backend |
+| `TOKEN_FROM_BACKEND` | — | atoloan-backend's own `X-Service-Token` (each call logs `service call from backend`) |
+| `SERVICE_TOKEN` / `ACCEPT_SHARED_SERVICE_TOKEN` | — / true | old shared token, accepted with a warning until switched off |
 | `MAX_RATE_SHEET_BYTES` | 20971520 | per-file upload limit |
 | `ENABLE_DOCS` | false | expose `/docs` |
