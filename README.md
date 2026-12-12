@@ -15,9 +15,11 @@ dealer-hub-backend ──► atoloan-backend /ratesheetuploader ──► POST /
 
 ## Endpoints
 
-Every `/rate-sheets` route requires `X-Service-Token`: atoloan-backend's own token
-(`TOKEN_FROM_BACKEND`, the backend's `TOKEN_TO_RATE_SHEETS`), or the old shared
-`SERVICE_TOKEN` until `ACCEPT_SHARED_SERVICE_TOKEN=false`. With neither set, every request is refused.
+Every `/rate-sheets` route takes a service token (`Authorization: Bearer`): a 5-minute access
+token that Hydra issued to atoloan-backend (client `atoloan-api`, client credentials) for the
+audience `atoloans-rate-sheets`, checked with atoloans-auth-client against `AUTH_ISSUER`'s keys.
+`/parse` needs scope `ratesheets:parse`, `/ingest` needs `ratesheets:ingest`, `/pipeline` both.
+A person's token never passes. Without `AUTH_ISSUER` every route answers 503.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -27,7 +29,7 @@ Every `/rate-sheets` route requires `X-Service-Token`: atoloan-backend's own tok
 | `GET` | `/health` | — | `{"status": "ok"}` (no token) |
 | `GET` | `/health/db` | — | `{"status": "ok"}` or 503 (no token) |
 
-Errors: 401 bad/missing token · 413 file over 20 MB · 415 not a PDF / not a form ·
+Errors: 401 bad/missing token · 403 another caller or scope · 413 file over 20 MB · 415 not a PDF / not a form ·
 422 unparseable PDF or invalid rate sheet (with a user-safe `detail`) · 500 database failure.
 
 Ingest upserts by credit union name. A lender inserted for the first time gets
@@ -35,7 +37,11 @@ Ingest upserts by credit union name. A lender inserted for the first time gets
 an admin approves it in atoloan-backend.
 
 ```bash
-curl -H "X-Service-Token: $SERVICE_TOKEN" -F "file=@SF FIRE CU.pdf" http://localhost:8002/rate-sheets/pipeline
+# a token for atoloan-backend's client, from a local Hydra (atoloans-auth's docker compose)
+TOKEN=$(curl -s -u "atoloan-api:$ATOLOAN_API_CLIENT_SECRET" -d grant_type=client_credentials \
+  -d audience=atoloans-rate-sheets -d "scope=ratesheets:parse ratesheets:ingest" \
+  http://localhost:4444/oauth2/token | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" -F "file=@SF FIRE CU.pdf" http://localhost:8002/rate-sheets/pipeline
 ```
 
 ## How parsing works
@@ -63,8 +69,9 @@ This service only reads and writes rows; run atoloan-backend's migrations first.
 ## Local development
 
 ```bash
+# atoloans-auth-client comes from the private atoloan-auth repo: your git needs read access to it
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env        # fill in PG*, ANTHROPIC_API_KEY, TOKEN_FROM_BACKEND (or SERVICE_TOKEN)
+cp .env.example .env        # fill in PG*, ANTHROPIC_API_KEY, AUTH_ISSUER
 .venv/bin/uvicorn app.main:app --reload --port 8002
 ```
 
@@ -89,7 +96,7 @@ Real lender PDFs are kept out of git (`*.pdf` is ignored).
 | `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` | localhost / 5432 / OS user / — / atoloan | shared atoloan database |
 | `DATABASE_URL` | — | overrides the `PG*` variables |
 | `ANTHROPIC_API_KEY` | — | required for parsing |
-| `TOKEN_FROM_BACKEND` | — | atoloan-backend's own `X-Service-Token` (each call logs `service call from backend`) |
-| `SERVICE_TOKEN` / `ACCEPT_SHARED_SERVICE_TOKEN` | — / true | old shared token, accepted with a warning until switched off |
+| `AUTH_ISSUER` | — | Hydra's issuer (https://auth.atoloans.com); service tokens are checked against its keys. Unset = every route 503 |
+| `AUTH_JWKS_URL` | — | only where the issuer URL isn't reachable from here (local docker) |
 | `MAX_RATE_SHEET_BYTES` | 20971520 | per-file upload limit |
 | `ENABLE_DOCS` | false | expose `/docs` |

@@ -24,26 +24,18 @@ class Settings(BaseSettings):
     # Claude, for PDF → structured rate sheet
     anthropic_api_key: str = ""
 
-    # Service-to-service tokens (app/core/security.py). TOKEN_FROM_BACKEND: what
-    # atoloan-backend sends here (atoloan/<env>/backend-to-rate-sheets). With
-    # neither it nor SERVICE_TOKEN set, every /rate-sheets route refuses (fail closed).
-    token_from_backend: str = ""
-    # Old shared secret, from before per-caller tokens: sent where a target's own
-    # token is unset, and accepted (with a warning) while ACCEPT_SHARED_SERVICE_TOKEN
-    # is true. Turn that off, then delete SERVICE_TOKEN, once the warnings stop.
-    service_token: str = ""
-    accept_shared_service_token: bool = True
+    # Service tokens (app/core/security.py): callers bring Hydra's access token for
+    # audience atoloans-rate-sheets, checked against AUTH_ISSUER's keys. Without
+    # AUTH_ISSUER every /rate-sheets route answers 503 (fail closed).
+    auth_issuer: str = ""
+    # Only where the issuer URL isn't reachable from here (local docker setups)
+    auth_jwks_url: str = ""
 
     # Largest PDF accepted per file
     max_rate_sheet_bytes: int = 20 * 1024 * 1024
 
     # Swagger UI / OpenAPI schema — on for local dev only
     enable_docs: bool = False
-
-    @property
-    def inbound_service_tokens(self) -> dict[str, str]:
-        """Caller name -> the token it sends here."""
-        return {"backend": self.token_from_backend}
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE) if _ENV_FILE.exists() else None,
